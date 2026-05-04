@@ -3,10 +3,15 @@ from pathlib import Path
 import pytest
 
 from vid_splitter.core import (
+    BlackFrameDetection,
     SplitPlan,
     build_ffmpeg_command,
+    build_blackdetect_command,
+    detect_black_frames,
     format_timestamp,
+    parse_blackdetect_output,
     parse_timestamp,
+    plan_black_frame_segments,
     plan_equal_segments,
     plan_fixed_duration_segments,
 )
@@ -97,3 +102,81 @@ def test_build_ffmpeg_command_can_reencode_for_frame_accurate_cuts():
     assert "-c:a" in command
     assert "aac" in command
     assert "-c" not in command
+
+
+def test_parse_blackdetect_output_extracts_black_ranges():
+    output = """
+    [blackdetect @ 0xabc] black_start:10 black_end:11.5 black_duration:1.5
+    [blackdetect @ 0xabc] black_start:30.25 black_end:31 black_duration:0.75
+    """
+
+    assert parse_blackdetect_output(output) == [
+        BlackFrameDetection(start=10.0, end=11.5, duration=1.5),
+        BlackFrameDetection(start=30.25, end=31.0, duration=0.75),
+    ]
+
+
+def test_plan_black_frame_segments_removes_black_sections():
+    detections = [
+        BlackFrameDetection(start=10, end=12, duration=2),
+        BlackFrameDetection(start=30, end=31, duration=1),
+    ]
+
+    assert plan_black_frame_segments(total_duration=40, detections=detections) == [
+        SplitPlan(index=1, start=0, duration=10),
+        SplitPlan(index=2, start=12, duration=18),
+        SplitPlan(index=3, start=31, duration=9),
+    ]
+
+
+def test_plan_black_frame_segments_filters_tiny_content_segments():
+    detections = [BlackFrameDetection(start=0.2, end=1.0, duration=0.8)]
+
+    assert plan_black_frame_segments(total_duration=2, detections=detections, min_content_duration=0.5) == [
+        SplitPlan(index=1, start=1.0, duration=1.0),
+    ]
+
+
+def test_build_blackdetect_command_uses_ffmpeg_filter_options():
+    assert build_blackdetect_command(
+        ffmpeg="ffmpeg",
+        input_path=Path("input video.mp4"),
+        min_black_duration=0.4,
+        picture_black_ratio=0.98,
+        pixel_black_threshold=0.1,
+    ) == [
+        "ffmpeg",
+        "-hide_banner",
+        "-i",
+        "input video.mp4",
+        "-vf",
+        "blackdetect=d=0.4:pic_th=0.98:pix_th=0.1",
+        "-an",
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def test_detect_black_frames_runs_ffmpeg_and_parses_stderr(monkeypatch):
+    calls = []
+
+    class Result:
+        stderr = "black_start:4 black_end:5 black_duration:1"
+
+    def fake_run(command, text, capture_output, check):
+        calls.append((command, text, capture_output, check))
+        return Result()
+
+    monkeypatch.setattr("vid_splitter.core.subprocess.run", fake_run)
+
+    detections = detect_black_frames(Path("input.mp4"), ffmpeg="ffmpeg")
+
+    assert detections == [BlackFrameDetection(start=4, end=5, duration=1)]
+    assert calls[0][0][0] == "ffmpeg"
+    assert calls[0][3] is True
+
+
+def test_plan_black_frame_segments_rejects_invalid_detection_range():
+    with pytest.raises(ValueError):
+        plan_black_frame_segments(10, [BlackFrameDetection(start=5, end=4, duration=1)])

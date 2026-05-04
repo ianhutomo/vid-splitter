@@ -15,7 +15,19 @@ class SplitPlan:
     duration: float
 
 
+@dataclass(frozen=True)
+class BlackFrameDetection:
+    start: float
+    end: float
+    duration: float
+
+
 _TIMESTAMP_RE = re.compile(r"^\d+(?:\.\d+)?(?::\d+(?:\.\d+)?){0,2}$")
+_BLACKDETECT_RE = re.compile(
+    r"black_start:(?P<start>\d+(?:\.\d+)?)\s+"
+    r"black_end:(?P<end>\d+(?:\.\d+)?)\s+"
+    r"black_duration:(?P<duration>\d+(?:\.\d+)?)"
+)
 
 
 def parse_timestamp(value: str | int | float) -> float:
@@ -76,6 +88,99 @@ def plan_fixed_duration_segments(total_duration: float, segment_duration: float)
         start += segment_duration
         index += 1
     return plans
+
+
+def parse_blackdetect_output(output: str) -> list[BlackFrameDetection]:
+    detections: list[BlackFrameDetection] = []
+    for match in _BLACKDETECT_RE.finditer(output):
+        detections.append(
+            BlackFrameDetection(
+                start=float(match.group("start")),
+                end=float(match.group("end")),
+                duration=float(match.group("duration")),
+            )
+        )
+    return detections
+
+
+def plan_black_frame_segments(
+    total_duration: float,
+    detections: Sequence[BlackFrameDetection],
+    min_content_duration: float = 0.25,
+) -> list[SplitPlan]:
+    if total_duration <= 0:
+        raise ValueError("Total duration must be positive")
+    if min_content_duration < 0:
+        raise ValueError("Minimum content duration must be non-negative")
+
+    sorted_detections = sorted(detections, key=lambda detection: detection.start)
+    plans: list[SplitPlan] = []
+    content_start = 0.0
+    for detection in sorted_detections:
+        if not math.isfinite(detection.start) or not math.isfinite(detection.end):
+            raise ValueError("Black-frame detection timestamps must be finite")
+        if detection.end < detection.start:
+            raise ValueError("Black-frame detection end must be greater than or equal to start")
+        black_start = max(0.0, min(detection.start, total_duration))
+        black_end = max(0.0, min(detection.end, total_duration))
+        if black_end < content_start:
+            continue
+        content_duration = black_start - content_start
+        if content_duration >= min_content_duration:
+            plans.append(SplitPlan(index=len(plans) + 1, start=content_start, duration=content_duration))
+        content_start = max(content_start, black_end)
+
+    final_duration = total_duration - content_start
+    if final_duration >= min_content_duration:
+        plans.append(SplitPlan(index=len(plans) + 1, start=content_start, duration=final_duration))
+    return plans
+
+
+def build_blackdetect_command(
+    *,
+    ffmpeg: str,
+    input_path: Path,
+    min_black_duration: float = 0.5,
+    picture_black_ratio: float = 0.98,
+    pixel_black_threshold: float = 0.1,
+) -> list[str]:
+    if min_black_duration <= 0:
+        raise ValueError("Minimum black duration must be positive")
+    if not 0 <= picture_black_ratio <= 1:
+        raise ValueError("Picture black ratio must be between 0 and 1")
+    if not 0 <= pixel_black_threshold <= 1:
+        raise ValueError("Pixel black threshold must be between 0 and 1")
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-i",
+        str(input_path),
+        "-vf",
+        f"blackdetect=d={min_black_duration}:pic_th={picture_black_ratio}:pix_th={pixel_black_threshold}",
+        "-an",
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def detect_black_frames(
+    input_path: Path,
+    *,
+    ffmpeg: str = "ffmpeg",
+    min_black_duration: float = 0.5,
+    picture_black_ratio: float = 0.98,
+    pixel_black_threshold: float = 0.1,
+) -> list[BlackFrameDetection]:
+    command = build_blackdetect_command(
+        ffmpeg=ffmpeg,
+        input_path=input_path,
+        min_black_duration=min_black_duration,
+        picture_black_ratio=picture_black_ratio,
+        pixel_black_threshold=pixel_black_threshold,
+    )
+    result = subprocess.run(command, text=True, capture_output=True, check=True)
+    return parse_blackdetect_output(result.stderr)
 
 
 def build_ffmpeg_command(

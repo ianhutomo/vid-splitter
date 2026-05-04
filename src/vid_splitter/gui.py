@@ -7,7 +7,15 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .core import parse_timestamp, plan_equal_segments, plan_fixed_duration_segments, probe_duration, run_split
+from .core import (
+    detect_black_frames,
+    parse_timestamp,
+    plan_black_frame_segments,
+    plan_equal_segments,
+    plan_fixed_duration_segments,
+    probe_duration,
+    run_split,
+)
 
 
 class VidSplitterApp(tk.Tk):
@@ -24,6 +32,10 @@ class VidSplitterApp(tk.Tk):
         self.parts_var = tk.StringVar(value="2")
         self.segment_var = tk.StringVar(value="60")
         self.duration_var = tk.StringVar()
+        self.black_min_var = tk.StringVar(value="0.5")
+        self.black_pic_var = tk.StringVar(value="0.98")
+        self.black_pixel_var = tk.StringVar(value="0.1")
+        self.min_content_var = tk.StringVar(value="0.25")
         self.reencode_var = tk.BooleanVar(value=False)
         self.dry_run_var = tk.BooleanVar(value=False)
 
@@ -49,22 +61,33 @@ class VidSplitterApp(tk.Tk):
         ttk.Entry(mode_box, textvariable=self.parts_var, width=8).grid(row=0, column=1, padx=4)
         ttk.Radiobutton(mode_box, text="Fixed duration", variable=self.mode_var, value="duration").grid(row=0, column=2, padx=20)
         ttk.Entry(mode_box, textvariable=self.segment_var, width=12).grid(row=0, column=3, padx=4)
-        ttk.Label(mode_box, text="seconds / MM:SS / HH:MM:SS").grid(row=0, column=4, padx=8)
+        ttk.Radiobutton(mode_box, text="Black frames", variable=self.mode_var, value="black").grid(row=0, column=4, padx=20)
+
+        black_box = ttk.LabelFrame(frame, text="Black frame detection")
+        black_box.grid(row=3, column=0, columnspan=3, sticky="ew", **pad)
+        ttk.Label(black_box, text="Min black").grid(row=0, column=0, padx=8, pady=8)
+        ttk.Entry(black_box, textvariable=self.black_min_var, width=8).grid(row=0, column=1, padx=4)
+        ttk.Label(black_box, text="pic_th").grid(row=0, column=2, padx=8)
+        ttk.Entry(black_box, textvariable=self.black_pic_var, width=8).grid(row=0, column=3, padx=4)
+        ttk.Label(black_box, text="pix_th").grid(row=0, column=4, padx=8)
+        ttk.Entry(black_box, textvariable=self.black_pixel_var, width=8).grid(row=0, column=5, padx=4)
+        ttk.Label(black_box, text="Min clip").grid(row=0, column=6, padx=8)
+        ttk.Entry(black_box, textvariable=self.min_content_var, width=8).grid(row=0, column=7, padx=4)
 
         opts = ttk.LabelFrame(frame, text="Options")
-        opts.grid(row=3, column=0, columnspan=3, sticky="ew", **pad)
+        opts.grid(row=4, column=0, columnspan=3, sticky="ew", **pad)
         ttk.Label(opts, text="Known duration override").grid(row=0, column=0, padx=10, pady=8)
         ttk.Entry(opts, textvariable=self.duration_var, width=14).grid(row=0, column=1, padx=4)
-        ttk.Checkbutton(opts, text="Re-encode for accurate cuts", variable=self.reencode_var).grid(row=0, column=2, padx=20)
+        ttk.Checkbutton(opts, text="Re-encode / accurate cuts", variable=self.reencode_var).grid(row=0, column=2, padx=20)
         ttk.Checkbutton(opts, text="Dry run", variable=self.dry_run_var).grid(row=0, column=3, padx=10)
 
         self.run_button = ttk.Button(frame, text="Split Video", command=self._start)
-        self.run_button.grid(row=4, column=0, sticky="w", **pad)
+        self.run_button.grid(row=5, column=0, sticky="w", **pad)
         self.status = ttk.Label(frame, text="Ready")
-        self.status.grid(row=4, column=1, sticky="w", **pad)
+        self.status.grid(row=5, column=1, sticky="w", **pad)
 
         self.log = tk.Text(frame, height=9, wrap="word")
-        self.log.grid(row=5, column=0, columnspan=3, sticky="ew", **pad)
+        self.log.grid(row=6, column=0, columnspan=3, sticky="ew", **pad)
         frame.columnconfigure(1, weight=1)
 
     def _pick_input(self) -> None:
@@ -92,8 +115,16 @@ class VidSplitterApp(tk.Tk):
                 if parts <= 0:
                     raise ValueError("Parts must be positive")
                 mode = ("parts", parts)
-            else:
+            elif self.mode_var.get() == "duration":
                 mode = ("duration", parse_timestamp(self.segment_var.get()))
+            else:
+                mode = (
+                    "black",
+                    parse_timestamp(self.black_min_var.get()),
+                    float(self.black_pic_var.get()),
+                    float(self.black_pixel_var.get()),
+                    parse_timestamp(self.min_content_var.get()),
+                )
         except Exception as exc:
             messagebox.showerror("Invalid settings", str(exc))
             return
@@ -104,18 +135,30 @@ class VidSplitterApp(tk.Tk):
         thread = threading.Thread(target=self._worker, args=(input_path, output_dir, duration, mode), daemon=True)
         thread.start()
 
-    def _worker(self, input_path: Path, output_dir: Path, duration: float | None, mode: tuple[str, int | float]) -> None:
+    def _worker(self, input_path: Path, output_dir: Path, duration: float | None, mode: tuple) -> None:
         try:
             total_duration = duration if duration is not None else probe_duration(input_path)
             if mode[0] == "parts":
                 plan = plan_equal_segments(total_duration, int(mode[1]))
-            else:
+            elif mode[0] == "duration":
                 plan = plan_fixed_duration_segments(total_duration, float(mode[1]))
+            else:
+                detections = detect_black_frames(
+                    input_path,
+                    min_black_duration=float(mode[1]),
+                    picture_black_ratio=float(mode[2]),
+                    pixel_black_threshold=float(mode[3]),
+                )
+                plan = plan_black_frame_segments(
+                    total_duration,
+                    detections,
+                    min_content_duration=float(mode[4]),
+                )
             commands = run_split(
                 input_path=input_path,
                 output_dir=output_dir,
                 plan=plan,
-                reencode=self.reencode_var.get(),
+                reencode=self.reencode_var.get() or mode[0] == "black",
                 dry_run=self.dry_run_var.get(),
             )
             self.events.put("\n".join(" ".join(cmd) for cmd in commands))

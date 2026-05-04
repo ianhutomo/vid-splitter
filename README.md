@@ -5,6 +5,7 @@ Local video splitter powered by `ffmpeg`.
 ## Features
 
 - Split by equal number of parts or fixed segment duration.
+- Split around detected black frames using ffmpeg `blackdetect`, removing black sections.
 - Fast stream-copy mode by default: no quality loss, very quick.
 - Optional re-encode mode for more frame-accurate cuts.
 - CLI plus a small Tkinter desktop GUI.
@@ -36,6 +37,18 @@ Split into 60-second chunks:
 
 ```bash
 vid-splitter input.mp4 --segment-duration 60 --output-dir clips
+```
+
+Split at black frames, removing black sections. This mode automatically re-encodes clips so cuts land accurately instead of only on nearby keyframes:
+
+```bash
+vid-splitter input.mp4 --black-frames --output-dir clips
+```
+
+Tune black-frame detection:
+
+```bash
+vid-splitter input.mp4 --black-frames --black-min-duration 0.4 --black-pic-threshold 0.98 --black-pixel-threshold 0.1 --min-content-duration 1
 ```
 
 Frame-accurate re-encode mode:
