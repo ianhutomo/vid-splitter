@@ -6,6 +6,7 @@ from vid_splitter.core import (
     BlackFrameDetection,
     SplitPlan,
     build_ffmpeg_command,
+    discover_video_inputs,
     build_blackdetect_command,
     detect_black_frames,
     format_timestamp,
@@ -14,7 +15,26 @@ from vid_splitter.core import (
     plan_black_frame_segments,
     plan_equal_segments,
     plan_fixed_duration_segments,
+    run_split,
 )
+
+
+def test_discover_video_inputs_accepts_file_or_folder(tmp_path):
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    mp4 = folder / "b.mp4"
+    wmv = folder / "a.wmv"
+    txt = folder / "notes.txt"
+    nested = folder / "nested"
+    nested.mkdir()
+    nested_video = nested / "c.mkv"
+    for path in [mp4, wmv, txt, nested_video]:
+        path.write_bytes(b"fake")
+
+    assert discover_video_inputs(wmv) == [wmv]
+    assert discover_video_inputs(folder) == [wmv, mp4]
+    assert discover_video_inputs(folder, recursive=True) == [wmv, mp4, nested_video]
+
 
 
 def test_parse_timestamp_accepts_seconds_mmss_and_hhmmss():
@@ -102,6 +122,43 @@ def test_build_ffmpeg_command_can_reencode_for_frame_accurate_cuts():
     assert "-c:a" in command
     assert "aac" in command
     assert "-c" not in command
+
+
+def test_build_ffmpeg_command_can_write_requested_output_format():
+    command = build_ffmpeg_command(
+        ffmpeg="ffmpeg",
+        input_path=Path("in.wmv"),
+        output_path=Path("out/part_001.mp4"),
+        start=0,
+        duration=10,
+        reencode=True,
+    )
+
+    assert command[-1] == "out/part_001.mp4"
+
+
+def test_run_split_reports_progress_after_each_clip(monkeypatch, tmp_path):
+    calls = []
+    progress = []
+
+    def fake_run(command, check):
+        calls.append((command, check))
+
+    monkeypatch.setattr("vid_splitter.core.subprocess.run", fake_run)
+
+    commands = run_split(
+        input_path=Path("input.wmv"),
+        output_dir=tmp_path,
+        plan=[SplitPlan(index=1, start=0, duration=10), SplitPlan(index=2, start=10, duration=5)],
+        reencode=True,
+        output_format="mp4",
+        progress_callback=lambda current, total, path: progress.append((current, total, path.name)),
+    )
+
+    assert commands[0][-1].endswith("input_part_001.mp4")
+    assert commands[1][-1].endswith("input_part_002.mp4")
+    assert len(calls) == 2
+    assert progress == [(1, 2, "input_part_001.mp4"), (2, 2, "input_part_002.mp4")]
 
 
 def test_parse_blackdetect_output_extracts_black_ranges():

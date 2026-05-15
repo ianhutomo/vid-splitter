@@ -5,7 +5,7 @@ from pathlib import Path
 import math
 import re
 import subprocess
-from typing import Iterable, Sequence
+from typing import Callable, Sequence
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,34 @@ _BLACKDETECT_RE = re.compile(
     r"black_end:(?P<end>\d+(?:\.\d+)?)\s+"
     r"black_duration:(?P<duration>\d+(?:\.\d+)?)"
 )
+_VIDEO_EXTENSIONS = {
+    ".3g2",
+    ".3gp",
+    ".avi",
+    ".flv",
+    ".m4v",
+    ".mkv",
+    ".mov",
+    ".mp4",
+    ".mpeg",
+    ".mpg",
+    ".ts",
+    ".webm",
+    ".wmv",
+}
+
+
+def discover_video_inputs(input_path: Path, *, recursive: bool = False) -> list[Path]:
+    """Return a sorted list of video files from a file or directory input."""
+    if input_path.is_file():
+        return [input_path]
+    if not input_path.is_dir():
+        raise ValueError(f"Input path is neither a file nor a directory: {input_path}")
+    paths = input_path.rglob("*") if recursive else input_path.iterdir()
+    return sorted(
+        (path for path in paths if path.is_file() and path.suffix.lower() in _VIDEO_EXTENSIONS),
+        key=lambda path: path.name.lower(),
+    )
 
 
 def parse_timestamp(value: str | int | float) -> float:
@@ -245,8 +273,21 @@ def probe_duration(input_path: Path, ffprobe: str = "ffprobe") -> float:
     return duration
 
 
-def output_path_for(input_path: Path, output_dir: Path, index: int) -> Path:
-    return output_dir / f"{input_path.stem}_part_{index:03d}{input_path.suffix}"
+def normalized_output_format(output_format: str | None) -> str | None:
+    if output_format is None:
+        return None
+    normalized = output_format.strip().lower().lstrip(".")
+    if normalized in {"", "source", "original", "same"}:
+        return None
+    if not re.fullmatch(r"[a-z0-9]+", normalized):
+        raise ValueError("Output format must be an extension like mp4, mkv, or wmv")
+    return normalized
+
+
+def output_path_for(input_path: Path, output_dir: Path, index: int, output_format: str | None = None) -> Path:
+    normalized = normalized_output_format(output_format)
+    suffix = f".{normalized}" if normalized else input_path.suffix
+    return output_dir / f"{input_path.stem}_part_{index:03d}{suffix}"
 
 
 def run_split(
@@ -257,14 +298,18 @@ def run_split(
     ffmpeg: str = "ffmpeg",
     reencode: bool = False,
     dry_run: bool = False,
+    output_format: str | None = None,
+    progress_callback: Callable[[int, int, Path], None] | None = None,
 ) -> list[list[str]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     commands: list[list[str]] = []
-    for item in plan:
+    total = len(plan)
+    for current, item in enumerate(plan, start=1):
+        output_path = output_path_for(input_path, output_dir, item.index, output_format=output_format)
         command = build_ffmpeg_command(
             ffmpeg=ffmpeg,
             input_path=input_path,
-            output_path=output_path_for(input_path, output_dir, item.index),
+            output_path=output_path,
             start=item.start,
             duration=item.duration,
             reencode=reencode,
@@ -272,4 +317,6 @@ def run_split(
         commands.append(command)
         if not dry_run:
             subprocess.run(command, check=True)
+        if progress_callback is not None:
+            progress_callback(current, total, output_path)
     return commands

@@ -7,3 +7,17 @@ dist/
 *.egg-info/
 clips/
 *_clips/
+.hermes/
+*.mp4
+*.mov
+*.mkv
+*.wmv
+*.avi
+*.webm
+*.m4v
+*.flv
+*.mpeg
+*.mpg
+*.ts
+*.3gp
+*.3g2

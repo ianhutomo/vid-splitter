@@ -78,6 +78,39 @@ def test_cli_black_frame_mode_detects_and_splits(monkeypatch, tmp_path):
     assert captured["plan"][1].duration == 14
 
 
+def test_cli_passes_requested_output_format_to_splitter(monkeypatch, tmp_path):
+    input_path = tmp_path / "input.wmv"
+    input_path.write_bytes(b"fake")
+    monkeypatch.setattr(cli, "probe_duration", lambda *_args, **_kwargs: 20.0)
+    captured = {}
+    monkeypatch.setattr(cli, "run_split", lambda **kwargs: captured.update(kwargs) or [])
+
+    exit_code = cli.main([str(input_path), "--parts", "2", "--output-format", "mp4"])
+
+    assert exit_code == 0
+    assert captured["output_format"] == "mp4"
+
+
+def test_cli_batches_folder_inputs_into_per_video_output_dirs(monkeypatch, tmp_path):
+    folder = tmp_path / "batch"
+    folder.mkdir()
+    first = folder / "a.mp4"
+    second = folder / "b.wmv"
+    first.write_bytes(b"fake")
+    second.write_bytes(b"fake")
+    out = tmp_path / "out"
+    monkeypatch.setattr(cli, "probe_duration", lambda *_args, **_kwargs: 20.0)
+    calls = []
+    monkeypatch.setattr(cli, "run_split", lambda **kwargs: calls.append(kwargs) or [["ffmpeg", "cmd"]])
+
+    exit_code = cli.main([str(folder), "--parts", "2", "--output-dir", str(out)])
+
+    assert exit_code == 0
+    assert [call["input_path"] for call in calls] == [first, second]
+    assert [call["output_dir"] for call in calls] == [out / "a_clips", out / "b_clips"]
+
+
+
 def test_cli_rejects_out_of_range_black_threshold(tmp_path):
     input_path = tmp_path / "input.mp4"
     input_path.write_bytes(b"fake")
